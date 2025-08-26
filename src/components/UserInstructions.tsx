@@ -1,4 +1,3 @@
-// C:/Users/furkan/Desktop/FurkanPRS/Kodlar/test/pastemax/src/components/UserInstructions.tsx
 import React, {
   useEffect,
   useState,
@@ -249,3 +248,4 @@ const UserInstructions = ({
 };
 
 export default UserInstructions;
+  

@@ -1,3 +1,4 @@
+// C:/Users/furkan/Desktop/FurkanPRS/Kodlar/test/pastemax/electron/preload.js
 // Preload script
 const { contextBridge, ipcRenderer } = require('electron');
 
@@ -48,6 +49,8 @@ contextBridge.exposeInMainWorld('electron', {
       'request-file-list',
       'debug-file-selection',
       'cancel-directory-loading',
+      'set-api-key',
+      'delete-api-key',
     ];
     if (validChannels.includes(channel)) {
       // Ensure data is serializable before sending
@@ -113,6 +116,11 @@ contextBridge.exposeInMainWorld('electron', {
         'check-for-updates',
         'get-token-count',
         'fetch-models',
+        'get-api-key',
+        'get-api-keys',
+        'set-active-api-key',
+        'remove-api-key',
+        'improve-prompt',
       ]; // Added 'fetch-models'
       if (validChannels.includes(channel)) {
         return ipcRenderer.invoke(channel, data);

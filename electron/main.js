@@ -6,6 +6,9 @@ const fs = require('fs');
 const path = require('path');
 const watcher = require('./watcher.js');
 const { getUpdateStatus, resetUpdateSessionState } = require('./update-manager');
+const Store = require('electron-store');
+const fetch = require('node-fetch');
+
 // GlobalModeExclusion is now in ignore-manager.js
 
 // Configuration constants
@@ -14,6 +17,7 @@ const MAX_DIRECTORY_LOAD_TIME = 300000; // 5 minutes timeout for large repositor
 // ======================
 // GLOBAL STATE
 // ======================
+const store = new Store();
 /** runtime ignore-mode */
 /** @type {'automatic' | 'global'} */
 let currentIgnoreMode = 'automatic';
@@ -116,6 +120,176 @@ async function cancelDirectoryLoading(window, reason = 'user') {
 // ======================
 // IPC HANDLERS
 // ======================
+// ----------------------
+// API KEY MANAGEMENT
+// ----------------------
+// We migrate from single key (gemini-api-key) to multi-key storage
+// gemini-api-keys: Array<{ id: string, key: string, createdAt: number }>
+// gemini-active-api-key-id: string | null
+
+function generateKeyId() {
+  return `key_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function getKeysArray() {
+  const arr = store.get('gemini-api-keys');
+  return Array.isArray(arr) ? arr : [];
+}
+
+function setKeysArray(arr) {
+  store.set('gemini-api-keys', arr);
+}
+
+function getActiveKeyId() {
+  return store.get('gemini-active-api-key-id') || null;
+}
+
+function setActiveKeyId(id) {
+  store.set('gemini-active-api-key-id', id || null);
+}
+
+function migrateSingleToMultiIfNeeded() {
+  const hasMulti = Array.isArray(store.get('gemini-api-keys'));
+  const single = store.get('gemini-api-key');
+  if (!hasMulti && single) {
+    const id = generateKeyId();
+    setKeysArray([{ id, key: single, createdAt: Date.now() }]);
+    setActiveKeyId(id);
+    store.delete('gemini-api-key');
+  }
+}
+
+ipcMain.on('set-api-key', (event, apiKey) => {
+  migrateSingleToMultiIfNeeded();
+  const list = getKeysArray();
+  const id = generateKeyId();
+  list.push({ id, key: apiKey, createdAt: Date.now() });
+  setKeysArray(list);
+  // If no active key yet, set this as active
+  if (!getActiveKeyId()) {
+    setActiveKeyId(id);
+  }
+});
+
+ipcMain.handle('get-api-key', async () => {
+  migrateSingleToMultiIfNeeded();
+  const list = getKeysArray();
+  const activeId = getActiveKeyId();
+  const active = list.find((k) => k.id === activeId) || list[0];
+  return active ? active.key : null;
+});
+
+ipcMain.on('delete-api-key', () => {
+  // Clear all keys (legacy channel)
+  setKeysArray([]);
+  setActiveKeyId(null);
+});
+
+ipcMain.handle('get-api-keys', async () => {
+  migrateSingleToMultiIfNeeded();
+  const list = getKeysArray();
+  const activeId = getActiveKeyId();
+  return list.map((k) => ({ ...k, isActive: k.id === activeId }));
+});
+
+ipcMain.handle('set-active-api-key', async (event, id) => {
+  migrateSingleToMultiIfNeeded();
+  const list = getKeysArray();
+  if (list.some((k) => k.id === id)) {
+    setActiveKeyId(id);
+  }
+  const activeId = getActiveKeyId();
+  return list.map((k) => ({ ...k, isActive: k.id === activeId }));
+});
+
+ipcMain.handle('remove-api-key', async (event, id) => {
+  migrateSingleToMultiIfNeeded();
+  let list = getKeysArray();
+  const activeId = getActiveKeyId();
+  list = list.filter((k) => k.id !== id);
+  setKeysArray(list);
+  if (activeId === id) {
+    // Set a new active if any remain
+    setActiveKeyId(list.length ? list[0].id : null);
+  }
+  const newActiveId = getActiveKeyId();
+  return list.map((k) => ({ ...k, isActive: k.id === newActiveId }));
+});
+
+ipcMain.handle('improve-prompt', async (event, { codeContext, currentPrompt }) => {
+  // Always use the active key (supports multi-key)
+  migrateSingleToMultiIfNeeded();
+  const list = getKeysArray();
+  const activeId = getActiveKeyId();
+  const active = list.find((k) => k.id === activeId) || list[0];
+  const apiKey = active ? active.key : null;
+  if (!apiKey) {
+    return { error: 'API key not set.' };
+  }
+
+  const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+
+  let apiPrompt;
+  const hasUserRequestTags = /<kullanıcıisteği>[\s\S]*?<\/kullanıcıisteği>/.test(currentPrompt);
+
+  if (hasUserRequestTags) {
+    apiPrompt = `Sen uzman bir prompt mühendisisin. Aşağıda bir kodlama görevi için tam bir talimat şablonu ve ilgili kod bağlamı bulunmaktadır.
+
+SENİN GÖREVİN:
+1. Sağlanan kod bağlamını ve talimat şablonunu analiz et.
+2. Şablon içindeki \`<kullanıcıisteği>\` ve \`</kullanıcıisteği>\` etiketleri arasındaki metni bul.
+3. SADECE bu etiketler arasındaki metni, kod bağlamına göre daha net, etkili ve teknik bir komut olacak şekilde yeniden yaz.
+4. Talimat şablonunun geri kalanına DOKUNMA.
+5. Sonuç olarak, orijinal şablonun tamamını, yalnızca \`<kullanıcıisteği>\` içeriği iyileştirilmiş haliyle BANA GERİ DÖNDÜR. Başka hiçbir açıklama veya ek metin ekleme.
+
+**Kod Bağlamı:**
+${codeContext}
+
+**Talimat Şablonu:**
+${currentPrompt}
+`;
+  } else {
+    // Fallback for prompts without the specific tags
+    apiPrompt = `Sen uzman bir prompt mühendisisin. Sağlanan kod bağlamını ve kullanıcı talimatını analiz ederek bu talimatı bir kodlama YZ'si için daha etkili olacak şekilde yeniden yaz. Sadece iyileştirilmiş prompt metnini döndür.
+
+**Kod Bağlamı:**
+${codeContext}
+
+**Kullanıcı Talimatı:**
+${currentPrompt}
+`;
+  }
+
+  const requestBody = {
+    contents: [{ parts: [{ text: apiPrompt }] }],
+  };
+
+  try {
+    const response = await fetch(apiUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(requestBody),
+    });
+
+    if (!response.ok) {
+      const errorBody = await response.json();
+      console.error('Gemini API Error:', errorBody);
+      throw new Error(
+        `API request failed with status ${response.status}: ${errorBody.error.message}`
+      );
+    }
+
+    const data = await response.json();
+    const improvedPrompt = data.candidates[0].content.parts[0].text;
+    return { improvedPrompt };
+  } catch (error) {
+    console.error('Error improving prompt:', error);
+    return { error: error.message };
+  }
+});
+
 ipcMain.handle('check-for-updates', async (event) => {
   console.log("Main Process: IPC 'check-for-updates' handler INVOKED.");
   try {
@@ -522,7 +696,7 @@ function createWindow() {
       responseHeaders: {
         ...details.responseHeaders,
         'Content-Security-Policy': [
-          "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data:; font-src 'self' https://fonts.gstatic.com; connect-src 'self' http://localhost:* ws://localhost:* https://openrouter.ai/*; object-src 'none';",
+          "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data:; font-src 'self' https://fonts.gstatic.com; connect-src 'self' http://localhost:* ws://localhost:* https://openrouter.ai/* https://generativelanguage.googleapis.com; object-src 'none';",
         ],
       },
     });
@@ -685,3 +859,4 @@ app.whenReady().then(() => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
+  

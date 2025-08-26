@@ -1,4 +1,3 @@
-// src/main.tsx
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
@@ -41,6 +40,7 @@ import './styles/modals/CopyHistoryModal.css';
 import './styles/modals/PasteToSelectModal.css';
 import './styles/modals/ConfirmUseFolderModal.css';
 import './styles/modals/SaveSelectionModal.css';
+import './styles/modals/ApiKeyModal.css';
 
 window.addEventListener('beforeunload', () => {
   const allStorageKeys = [

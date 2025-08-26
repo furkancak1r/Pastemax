@@ -24,6 +24,8 @@ import {
   XCircle,
   RefreshCw,
   FilterX,
+  Settings,
+  Sparkles,
 } from 'lucide-react';
 import CustomTaskTypeModal from './components/CustomTaskTypeModal';
 import TaskTypeSelector from './components/TaskTypeSelector';
@@ -35,6 +37,7 @@ import ModelDropdown from './components/ModelDropdown';
 import ToggleSwitch from './components/base/ToggleSwitch';
 import PasteToSelectModal from './components/PasteToSelectModal';
 import SaveSelectionModal from './components/SaveSelectionModal';
+import ApiKeyModal from './components/ApiKeyModal';
 
 /**
  * Import path utilities for handling file paths across different operating systems.
@@ -184,9 +187,12 @@ const App = (): JSX.Element => {
   const [isCustomTaskTypeModalOpen, setIsCustomTaskTypeModalOpen] = useState(false);
   const [isPasteToSelectModalOpen, setIsPasteToSelectModalOpen] = useState(false);
   const [isSaveSelectionModalOpen, setIsSaveSelectionModalOpen] = useState(false);
+  const [isApiKeyModalOpen, setIsApiKeyModalOpen] = useState(false);
+  const [isApiKeySet, setIsApiKeySet] = useState(false);
 
   /* ============================== STATE: User Instructions ============================== */
   const [userInstructions, setUserInstructions] = useState('');
+  const [instructionsHistory, setInstructionsHistory] = useState<string[]>([]);
   const [totalFormattedContentTokens, setTotalFormattedContentTokens] = useState(0);
   const [cachedBaseContentString, setCachedBaseContentString] = useState('');
   const [cachedBaseContentTokens, setCachedBaseContentTokens] = useState(0);
@@ -290,6 +296,43 @@ const App = (): JSX.Element => {
   ]); // Updated dependencies
 
   /* ============================== EFFECTS ============================== */
+
+  // Check for API key on load
+  useEffect(() => {
+    const checkApiKey = async () => {
+      if (isElectron) {
+        try {
+          const key = await window.electron.ipcRenderer.invoke('get-api-key');
+          setIsApiKeySet(!!key);
+        } catch (error) {
+          console.error('Failed to check for API key:', error);
+        }
+      }
+    };
+    checkApiKey();
+  }, [isElectron]);
+
+  // Undo effect for user instructions
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'z') {
+        event.preventDefault();
+        setInstructionsHistory((prev) => {
+          if (prev.length > 0) {
+            const lastInstructions = prev[prev.length - 1];
+            setUserInstructions(lastInstructions);
+            return prev.slice(0, -1);
+          }
+          return prev;
+        });
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [instructionsHistory]);
 
   // Load custom task types
   useEffect(() => {
@@ -696,6 +739,52 @@ const App = (): JSX.Element => {
   }, [isElectron]);
 
   /* ============================== HANDLERS & UTILITIES ============================== */
+
+  const handleSaveApiKey = (apiKey: string) => {
+    if (isElectron) {
+      window.electron.ipcRenderer.send('set-api-key', apiKey);
+      setIsApiKeySet(true);
+    }
+  };
+
+  const handleImprovePrompt = async () => {
+    if (!isElectron) return;
+    if (!isApiKeySet) {
+      setIsApiKeyModalOpen(true);
+      return;
+    }
+
+    setInstructionsHistory((prev) => [...prev, userInstructions]);
+    setProcessingStatus({ status: 'processing', message: 'Improving prompt...' });
+
+    try {
+      const result = await window.electron.ipcRenderer.invoke('improve-prompt', {
+        codeContext: cachedBaseContentString,
+        currentPrompt: userInstructions,
+      });
+
+      if (result.error) {
+        throw new Error(result.error);
+      }
+
+      if (result.improvedPrompt) {
+        setUserInstructions(result.improvedPrompt);
+        setProcessingStatus({ status: 'complete', message: 'Prompt improved!' });
+      }
+    } catch (error: any) {
+      console.error('Failed to improve prompt:', error);
+      setProcessingStatus({
+        status: 'error',
+        message: `Failed to improve prompt: ${error.message}`,
+      });
+    } finally {
+      setTimeout(() => {
+        if (processingStatus.status !== 'processing') {
+          setProcessingStatus({ status: 'idle', message: '' });
+        }
+      }, 3000);
+    }
+  };
 
   const handleSaveSelectionSet = useCallback(
     (name: string) => {
@@ -1759,6 +1848,13 @@ const App = (): JSX.Element => {
                   'Workspaces'
                 )}
               </button>
+              <button
+                className="header-action-btn"
+                title="API Key Settings"
+                onClick={() => setIsApiKeyModalOpen(true)}
+              >
+                <Settings size={16} />
+              </button>
               <div
                 style={{
                   display: 'flex',
@@ -2035,6 +2131,13 @@ const App = (): JSX.Element => {
                   className="copy-history-button-position"
                 />
                 <button
+                  className="copy-history-button copy-history-button-position"
+                  onClick={handleImprovePrompt}
+                  title="Improve Prompt with AI"
+                >
+                  <Sparkles size={18} />
+                </button>
+                <button
                   className="primary copy-button-main"
                   onClick={handleCopy}
                   disabled={selectedFiles.length === 0}
@@ -2105,6 +2208,11 @@ const App = (): JSX.Element => {
           isOpen={isSaveSelectionModalOpen}
           onClose={() => setIsSaveSelectionModalOpen(false)}
           onSave={handleSaveSelectionSet}
+        />
+        <ApiKeyModal
+          isOpen={isApiKeyModalOpen}
+          onClose={() => setIsApiKeyModalOpen(false)}
+          onSave={handleSaveApiKey}
         />
       </div>
     </ThemeProvider>
