@@ -159,6 +159,34 @@ function migrateSingleToMultiIfNeeded() {
   }
 }
 
+/**
+ * Retrieves the currently active API key.
+ * Ensures an active key is set if one exists but is not explicitly marked as active.
+ * @returns {Promise<string|null>} The active API key or null if no keys are available.
+ */
+async function getActiveApiKey() {
+  migrateSingleToMultiIfNeeded();
+  const list = getKeysArray();
+  if (list.length === 0) {
+    return null;
+  }
+
+  const activeId = getActiveKeyId();
+  let activeKey = list.find((k) => k.id === activeId);
+
+  // If the active ID is invalid (e.g., deleted key) or not set,
+  // default to the first key in the list and update the store.
+  if (!activeKey) {
+    console.warn(
+      `Active API key ID "${activeId}" not found or not set. Defaulting to the first available key.`
+    );
+    activeKey = list[0];
+    setActiveKeyId(activeKey.id);
+  }
+
+  return activeKey.key;
+}
+
 ipcMain.on('set-api-key', (event, apiKey) => {
   migrateSingleToMultiIfNeeded();
   const list = getKeysArray();
@@ -172,11 +200,7 @@ ipcMain.on('set-api-key', (event, apiKey) => {
 });
 
 ipcMain.handle('get-api-key', async () => {
-  migrateSingleToMultiIfNeeded();
-  const list = getKeysArray();
-  const activeId = getActiveKeyId();
-  const active = list.find((k) => k.id === activeId) || list[0];
-  return active ? active.key : null;
+  return await getActiveApiKey();
 });
 
 ipcMain.on('delete-api-key', () => {
@@ -217,17 +241,12 @@ ipcMain.handle('remove-api-key', async (event, id) => {
 });
 
 ipcMain.handle('improve-prompt', async (event, { codeContext, currentPrompt }) => {
-  // Always use the active key (supports multi-key)
-  migrateSingleToMultiIfNeeded();
-  const list = getKeysArray();
-  const activeId = getActiveKeyId();
-  const active = list.find((k) => k.id === activeId) || list[0];
-  const apiKey = active ? active.key : null;
+  const apiKey = await getActiveApiKey();
   if (!apiKey) {
     return { error: 'API key not set.' };
   }
 
-  const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+  const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`;
 
   let apiPrompt;
   const hasUserRequestTags = /<kullanıcıisteği>[\s\S]*?<\/kullanıcıisteği>/.test(currentPrompt);
@@ -240,7 +259,9 @@ SENİN GÖREVİN:
 2. Şablon içindeki \`<kullanıcıisteği>\` ve \`</kullanıcıisteği>\` etiketleri arasındaki metni bul.
 3. SADECE bu etiketler arasındaki metni, kod bağlamına göre daha net, etkili ve teknik bir komut olacak şekilde yeniden yaz.
 4. Talimat şablonunun geri kalanına DOKUNMA.
-5. Sonuç olarak, orijinal şablonun tamamını, yalnızca \`<kullanıcıisteği>\` içeriği iyileştirilmiş haliyle BANA GERİ DÖNDÜR. Başka hiçbir açıklama veya ek metin ekleme.
+5. Sonuç olarak, orijinal şablonun tamamını, yalnızca \`<kullanıcıisteği>\` içeriği iyileştirilmiş haliyle döndür.
+
+**ÇOK ÖNEMLİ:** Yanıtın SADECE ve SADECE güncellenmiş talimat şablonunu içermelidir. Başka HİÇBİR AÇIKLAMA VEYA EK METİN EKLEME. Yanıtın doğrudan \`<talimatlar>\` etiketiyle başlamalıdır.
 
 **Kod Bağlamı:**
 ${codeContext}
@@ -250,7 +271,9 @@ ${currentPrompt}
 `;
   } else {
     // Fallback for prompts without the specific tags
-    apiPrompt = `Sen uzman bir prompt mühendisisin. Sağlanan kod bağlamını ve kullanıcı talimatını analiz ederek bu talimatı bir kodlama YZ'si için daha etkili olacak şekilde yeniden yaz. Sadece iyileştirilmiş prompt metnini döndür.
+    apiPrompt = `Sen uzman bir prompt mühendisisin. Sağlanan kod bağlamını ve kullanıcı talimatını analiz ederek bu talimatı bir kodlama YZ'si için daha etkili olacak şekilde yeniden yaz.
+
+**ÇOK ÖNEMLİ:** Yanıtın SADECE ve SADECE iyileştirilmiş prompt metnini içermelidir. Başka HİÇBİR AÇIKLAMA VEYA EK METİN EKLEME. Yanıtın doğrudan iyileştirilmiş metinle başlamalıdır.
 
 **Kod Bağlamı:**
 ${codeContext}
