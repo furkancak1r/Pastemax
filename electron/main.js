@@ -246,7 +246,7 @@ ipcMain.handle('improve-prompt', async (event, { codeContext, currentPrompt }) =
     return { error: 'API key not set.' };
   }
 
-  const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`;
+  const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
 
   let apiPrompt;
   const hasUserRequestTags = /<kullanıcıisteği>[\s\S]*?<\/kullanıcıisteği>/.test(currentPrompt);
